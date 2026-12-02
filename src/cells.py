@@ -35,7 +35,7 @@ class WAPolygonCell:
         self.top_radius = top_radius
 
     def get_cell(self) -> cadquery.Workplane:
-        """Build the cell by lofting from the polygon base to a tiny circle.
+        """Build the cell by lofting from the polygon base to a small circle.
 
         The base polygon is lofted to a small circular cross-section at the
         top of the cell, yielding a smoothly tapered solid with a polygonal
