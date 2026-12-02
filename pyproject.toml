@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "parametric-wall-art"
+version = "0.1.0"
+description = "Parametric lofted polygon-to-circle cells for wall art."
+requires-python = ">=3.12"
+dependencies = [
+    "cadquery",
+    "ocp-viewer",
+]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+py-modules = ["cells"]
