@@ -10,8 +10,9 @@ requires-python = ">=3.12"
 dependencies = [
     "cadquery",
     "ocp-viewer",
+    "numpy",
 ]
 
 [tool.setuptools]
 package-dir = {"" = "src"}
-py-modules = ["cells"]
+py-modules = ["cells", "lattice", "panels"]

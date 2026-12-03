@@ -22,7 +22,7 @@ def solid_of(*cell_args, **cell_kwargs):
 
 
 def base_area(n_sides: int, radius: float) -> float:
-    """Area of a regular n-gon with circumscribed radius."""
+    """Return the area of a regular n-gon with circumscribed radius."""
     return 0.5 * n_sides * radius**2 * math.sin(2 * math.pi / n_sides)
 
 
