@@ -1,4 +1,4 @@
-"""Rectangular wall art panels packed with WAPolygonCell shapes."""
+"""Rectangular wall art panels packed with WARegularPolygonCell shapes."""
 
 import numpy as np
 
@@ -6,7 +6,7 @@ import cadquery
 from cadquery import Vector
 from cadquery.occ_impl.shapes import compound
 
-from cells import WAPolygonCell
+from cells import WARegularPolygonCell
 from lattice import cell_positions
 
 # Tolerance when testing whether a cell fits inside the panel boundary,
@@ -40,8 +40,6 @@ class WARectangularPanel:
             drop cells that would extend past the edge.
     """
 
-    SUPPORTED_SIDES = (3, 4, 6)
-
     def __init__(
         self,
         n_sides: int,
@@ -71,13 +69,9 @@ class WARectangularPanel:
                 would extend past the edge are dropped instead.
 
         Raises:
-            ValueError: If n_sides is not one of SUPPORTED_SIDES, if any of
-                width, height, depth, cell_diameter, or top_radius is not
-                positive, or if spacing is negative.
+            ValueError: If any of width, height, depth, cell_diameter, or
+                top_radius is not positive, or if spacing is negative.
         """
-        if n_sides not in self.SUPPORTED_SIDES:
-            raise ValueError(
-                f"n_sides must be one of {self.SUPPORTED_SIDES}, got {n_sides}")
         if width <= 0 or height <= 0 or depth <= 0:
             raise ValueError(f"width, height, and depth must be positive, "
                              f"got {width}, {height}, and {depth}")
@@ -107,11 +101,14 @@ class WARectangularPanel:
 
         Returns:
             A CadQuery workplane containing the panel compound.
+
+        Raises:
+            ValueError: If n_sides is not one of (3, 4, 6).
         """
-        cell = (WAPolygonCell(
+        cell = (WARegularPolygonCell(
             self.n_sides,
-            self.cell_diameter,
             self.depth,
+            diameter=self.cell_diameter,
             top_radius=self.top_radius,
         ).get_cell().vals()[0])
         if self.cut_edges:

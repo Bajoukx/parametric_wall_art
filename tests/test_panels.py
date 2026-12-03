@@ -8,7 +8,7 @@ to keep the build cost of each test in the sub-second range.
 
 import pytest
 
-from cells import WAPolygonCell
+from cells import WARegularPolygonCell
 from panels import WARectangularPanel
 
 W = 20.0
@@ -86,7 +86,8 @@ class TestSpacingEffect:
         # cell exactly as built, even when the lattice is widened around
         # it: one solid whose volume equals the nominal cell volume
         # (the spacing opens a gap, it does not shrink the cells).
-        cell = WAPolygonCell(4, 5.0, DEPTH, top_radius=0.2).get_cell()
+        cell = WARegularPolygonCell(4, DEPTH, diameter=5.0,
+                                    top_radius=0.2).get_cell()
         panel = WARectangularPanel(4, 5.0, 5.0, DEPTH, 5.0, top_radius=0.2,
                                    spacing=spacing, cut_edges=False)
         s = panel.get_panel().vals()[0]
@@ -149,8 +150,10 @@ class TestCutEdges:
 class TestValidation:
     @pytest.mark.parametrize("n_sides", [0, 1, 2, 5, 8])
     def test_unsupported_n_sides_rejected(self, n_sides):
+        # The panel defers n_sides validation to the cell, so the error
+        # surfaces when the panel is built.
         with pytest.raises(ValueError, match="n_sides"):
-            WARectangularPanel(n_sides, W, H, DEPTH, CELL)
+            WARectangularPanel(n_sides, W, H, DEPTH, CELL).get_panel()
 
     @pytest.mark.parametrize(
         "width, height, depth, cell_diameter, top_radius",
