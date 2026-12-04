@@ -139,6 +139,71 @@ class TestGetCellGeometry:
         assert s.Volume() == pytest.approx(d.Volume(), rel=1e-9)
 
 
+class TestGetBase:
+    def base_solid(self, n_sides, base_height, **cell_kwargs):
+        """Build a cell's base slab and return its underlying solid."""
+        return WARegularPolygonCell(
+            n_sides, HEIGHT, base_height=base_height, **cell_kwargs
+        ).get_base().vals()[0]
+
+    @pytest.mark.parametrize("n_sides", [3, 4, 6])
+    def test_slab_is_valid_prism(self, n_sides):
+        s = self.base_solid(n_sides, 1.5, diameter=DIAMETER)
+        assert s.isValid()
+        assert len(s.Solids()) == 1
+        assert len(s.Faces()) == n_sides + 2
+
+    @pytest.mark.parametrize("n_sides", [3, 4, 6])
+    def test_slab_volume_is_base_area_times_height(self, n_sides):
+        b = 1.5
+        s = self.base_solid(n_sides, b, diameter=DIAMETER)
+        assert s.Volume() == pytest.approx(
+            base_area(n_sides, R) * b, rel=1e-9)
+
+    @pytest.mark.parametrize("n_sides", [3, 4, 6])
+    def test_slab_sits_between_z0_and_base_height(self, n_sides):
+        b = 1.5
+        s = self.base_solid(n_sides, b, diameter=DIAMETER)
+        assert s.BoundingBox().zmin == pytest.approx(0.0, abs=1e-9)
+        assert s.BoundingBox().zmax == pytest.approx(b, abs=1e-9)
+
+    @pytest.mark.parametrize("n_sides", [3, 4, 6])
+    def test_slab_matches_base_slab_of_full_cell(self, n_sides):
+        # The slab built by get_base is exactly the lower part of the
+        # cell built by get_cell.
+        b = 1.5
+        slab = self.base_solid(n_sides, b, diameter=DIAMETER)
+        cell = WARegularPolygonCell(n_sides, HEIGHT,
+                                    diameter=DIAMETER,
+                                    base_height=b).get_cell().vals()[0]
+        # The full cell minus the slab is the loft: same volume as a
+        # cell without the slab.
+        assert (cell.Volume() - slab.Volume()) == pytest.approx(
+            solid_of(n_sides, HEIGHT, diameter=DIAMETER).Volume(),
+            rel=1e-9)
+
+    @pytest.mark.parametrize("n_sides", [3, 4, 6])
+    def test_side_length_sizing(self, n_sides):
+        s = self.base_solid(n_sides, 1.5, side_length=4.0)
+        d = self.base_solid(
+            n_sides, 1.5,
+            diameter=4.0 / math.sin(math.pi / n_sides))
+        assert s.Volume() == pytest.approx(d.Volume(), rel=1e-9)
+
+    def test_zero_base_height_rejected(self):
+        cell = WARegularPolygonCell(6, HEIGHT, diameter=DIAMETER,
+                                    base_height=0.0)
+        with pytest.raises(ValueError, match="base_height"):
+            cell.get_base()
+
+    @pytest.mark.parametrize("n_sides", [0, 1, 2, 5, 7, 8])
+    def test_unsupported_n_sides_rejected(self, n_sides):
+        cell = WARegularPolygonCell(n_sides, HEIGHT, diameter=DIAMETER,
+                                    base_height=1.0)
+        with pytest.raises(ValueError, match="n_sides"):
+            cell.get_base()
+
+
 class TestGetCellValidation:
     @pytest.mark.parametrize("n_sides", [0, 1, 2, 5, 7, 8])
     def test_unsupported_n_sides_rejected(self, n_sides):

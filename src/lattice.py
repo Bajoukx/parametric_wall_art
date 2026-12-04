@@ -24,6 +24,42 @@ def touch_distance(n_sides: int, r: float) -> float:
     return 2.0 * r * math.cos(math.pi / n_sides)
 
 
+def cell_footprint(
+        n_sides: int, cell_diameter: float,
+        rotation: float = 0.0,
+) -> tuple[float, float, float, float]:
+    """Return the axis-aligned footprint of a placed cell base polygon.
+
+    The polygon is regular with circumscribed radius ``cell_diameter / 2``,
+    drawn in its default orientation (a vertex on the +X axis, the same
+    orientation the cell and the lattice use) and rotated about the z axis
+    by ``rotation`` degrees around its centre.
+
+    Args:
+        n_sides: Number of sides of the cell polygon (3, 4, or 6).
+        cell_diameter: Circumscribed-circle diameter of the polygon.
+        rotation: Rotation about the z axis in degrees.
+
+    Returns:
+        The polygon's ``(xmin, ymin, xmax, ymax)`` relative to its centre.
+
+    Raises:
+        ValueError: If n_sides is not one of (3, 4, 6).
+    """
+    if n_sides not in _SUPPORTED_SIDES:
+        raise ValueError(
+            f"n_sides must be one of {_SUPPORTED_SIDES}, got {n_sides}")
+    r = cell_diameter / 2.0
+    angles = (math.radians(rotation)
+              + np.arange(n_sides) * 2.0 * math.pi / n_sides)
+    return (
+        float(r * np.cos(angles).min()),
+        float(r * np.sin(angles).min()),
+        float(r * np.cos(angles).max()),
+        float(r * np.sin(angles).max()),
+    )
+
+
 def _lattice_scale(n_sides: int, cell_diameter: float, spacing: float) -> float:
     """Scale factor that widens the lattice by the spacing gap.
 

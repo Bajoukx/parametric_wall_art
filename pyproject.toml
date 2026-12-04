@@ -15,4 +15,4 @@ dependencies = [
 
 [tool.setuptools]
 package-dir = {"" = "src"}
-py-modules = ["cells", "lattice", "panels"]
+py-modules = ["cells", "lattice", "panels", "panel_connector"]

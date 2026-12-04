@@ -6,6 +6,9 @@ placement -> boundary trim (cut_edges) -> compound. Panels are kept small
 to keep the build cost of each test in the sub-second range.
 """
 
+import math
+
+import cadquery
 import pytest
 
 from cells import WARegularPolygonCell
@@ -179,16 +182,69 @@ class TestValidation:
         with pytest.raises(ValueError, match="spacing"):
             WARectangularPanel(6, W, H, DEPTH, CELL, spacing=spacing)
 
+    @pytest.mark.parametrize("base_height", [-0.1, -5.0])
+    def test_negative_base_height_rejected(self, base_height):
+        with pytest.raises(ValueError, match="base_height"):
+            WARectangularPanel(6, W, H, DEPTH, CELL, base_height=base_height)
+
+
+class TestBaseHeight:
+    @pytest.mark.parametrize("n_sides", [3, 4, 6])
+    def test_panel_with_base_height_is_valid(self, n_sides):
+        s = WARectangularPanel(n_sides, W, H, DEPTH, CELL,
+                               top_radius=TOP, base_height=1.0
+                               ).get_panel().vals()[0]
+        assert s.isValid()
+        assert s.Volume() > 0
+
+    @pytest.mark.parametrize("n_sides", [3, 4, 6])
+    def test_base_height_cell_spans_full_depth(self, n_sides):
+        # The slab plus the loft must fill the panel depth exactly: the
+        # trimmed panel still spans [0, depth] in z.
+        s = WARectangularPanel(n_sides, W, H, DEPTH, CELL,
+                               top_radius=TOP, base_height=1.0
+                               ).get_panel().vals()[0]
+        b = s.BoundingBox()
+        assert b.zmin == pytest.approx(0.0, abs=1e-3)
+        assert b.zmax == pytest.approx(DEPTH, abs=1e-3)
+
+    def test_base_height_slab_volume(self):
+        # For a panel holding a single whole cell, the part of the cell
+        # below the loft is exactly the base slab: intersecting the
+        # panel with the strip [0, base_height] recovers
+        # base_area * base_height.
+        slab_height = 1.5
+        panel = WARectangularPanel(
+            4, 5.0, 5.0, DEPTH, 5.0, top_radius=0.2, cut_edges=False,
+            base_height=slab_height).get_panel().vals()[0]
+        strip = (cadquery.Workplane("XY")
+                 .box(5.0, 5.0, slab_height).translate(
+                     (2.5, 2.5, slab_height / 2)).vals()[0])
+        base_area = 0.5 * 4 * (5.0 / 2.0) ** 2 * \
+            math.sin(2.0 * math.pi / 4)
+        assert panel.intersect(strip).Volume() == pytest.approx(
+            base_area * slab_height, rel=1e-6)
+
+    @pytest.mark.parametrize("base_height", [5.0, 6.0])
+    def test_base_height_not_smaller_than_depth_rejected(self,
+                                                         base_height):
+        # A slab as tall as the panel leaves no room for the loft.
+        with pytest.raises(ValueError, match="base_height"):
+            WARectangularPanel(6, W, H, DEPTH, CELL,
+                               base_height=base_height)
+
 
 class TestAttributes:
     def test_defaults(self):
         p = WARectangularPanel(6, W, H, DEPTH, CELL)
         assert p.spacing == 0.0
         assert p.cut_edges is True
+        assert p.base_height == 0.0
 
     def test_stores_parameters(self):
         p = WARectangularPanel(3, 30.0, 20.0, 4.0, 8.0, top_radius=0.3,
-                               spacing=1.5, cut_edges=False)
+                               spacing=1.5, cut_edges=False,
+                               base_height=1.0)
         assert p.n_sides == 3
         assert p.width == 30.0
         assert p.height == 20.0
@@ -197,3 +253,4 @@ class TestAttributes:
         assert p.top_radius == 0.3
         assert p.spacing == 1.5
         assert p.cut_edges is False
+        assert p.base_height == 1.0

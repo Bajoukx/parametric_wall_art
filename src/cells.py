@@ -73,6 +73,63 @@ class WARegularPolygonCell:
                 if diameter, side_length, height, or top_radius is not
                 positive, or if base_height is negative.
         """
+        self._validate_base()
+        if self.height <= 0 or self.top_radius <= 0:
+            raise ValueError(
+                "height and top_radius must be positive, "
+                f"got {self.height} and {self.top_radius}")
+
+        if self.diameter is not None:
+            polygon_diameter = self.diameter
+        else:
+            # side_length = 2 * R * sin(pi / n), so diameter = 2 * R.
+            polygon_diameter = (
+                self.side_length / math.sin(math.pi / self.n_sides))
+
+        loft = (
+            cadquery.Workplane("XY")
+            .workplane(offset=self.base_height)
+            .polygon(self.n_sides, polygon_diameter)
+            .workplane(offset=self.height)
+            .circle(self.top_radius)
+            .loft()
+            .vals()[0]
+        )
+        if self.base_height > 0:
+            base = self._base_solid()
+            return cadquery.Workplane("XY").newObject([loft.fuse(base)])
+        return cadquery.Workplane("XY").newObject([loft])
+
+    def get_base(self) -> cadquery.Workplane:
+        """Build the cell's flat polygon base slab.
+
+        The slab has the polygon base of the cell (its default
+        orientation) and a height of ``base_height`` along z, starting
+        at z = 0.
+
+        Returns:
+            A CadQuery workplane containing the extruded polygon solid.
+
+        Raises:
+            ValueError: If the base polygon dimensions are invalid, see
+                ``get_cell``, or if base_height is zero (a zero-height
+                slab is not a solid).
+        """
+        self._validate_base()
+        if self.base_height == 0:
+            raise ValueError(
+                f"base_height must be positive, got {self.base_height}")
+        return cadquery.Workplane("XY").newObject([self._base_solid()])
+
+    def _validate_base(self) -> None:
+        """Validate the base polygon dimensions of the cell.
+
+        Raises:
+            ValueError: If n_sides is not one of (3, 4, 6), if neither
+                diameter nor side_length is given, if both are given, or
+                if diameter, side_length, or base_height is not a valid
+                dimension.
+        """
         if self.n_sides not in _SUPPORTED_SIDES:
             raise ValueError(
                 f"n_sides must be one of {_SUPPORTED_SIDES}, got "
@@ -87,38 +144,24 @@ class WARegularPolygonCell:
         if self.side_length is not None and self.side_length <= 0:
             raise ValueError(
                 f"side_length must be positive, got {self.side_length}")
-        if self.height <= 0 or self.top_radius <= 0:
-            raise ValueError(
-                "height and top_radius must be positive, "
-                f"got {self.height} and {self.top_radius}")
         if self.base_height < 0:
             raise ValueError(
                 f"base_height must be non-negative, got {self.base_height}")
 
+    def _base_solid(self) -> cadquery.Shape:
+        """Return the cell's base slab as a solid at z = 0."""
         if self.diameter is not None:
             polygon_diameter = self.diameter
         else:
             # side_length = 2 * R * sin(pi / n), so diameter = 2 * R.
-            polygon_diameter = self.side_length / math.sin(math.pi / self.n_sides)
-
-        loft = (
+            polygon_diameter = (
+                self.side_length / math.sin(math.pi / self.n_sides))
+        return (
             cadquery.Workplane("XY")
-            .workplane(offset=self.base_height)
             .polygon(self.n_sides, polygon_diameter)
-            .workplane(offset=self.height)
-            .circle(self.top_radius)
-            .loft()
+            .extrude(self.base_height)
             .vals()[0]
         )
-        if self.base_height > 0:
-            base = (
-                cadquery.Workplane("XY")
-                .polygon(self.n_sides, polygon_diameter)
-                .extrude(self.base_height)
-                .vals()[0]
-            )
-            return cadquery.Workplane("XY").newObject([loft.fuse(base)])
-        return cadquery.Workplane("XY").newObject([loft])
 
 
 if __name__ == "__main__":

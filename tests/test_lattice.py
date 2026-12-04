@@ -10,7 +10,7 @@ import math
 import numpy as np
 import pytest
 
-from lattice import touch_distance, cell_positions
+from lattice import touch_distance, cell_positions, cell_footprint
 
 W = 40.0
 H = 30.0
@@ -91,6 +91,65 @@ class TestTouchDistance:
     @pytest.mark.parametrize("n_sides", [3, 4, 6])
     def test_positive(self, n_sides):
         assert touch_distance(n_sides, 1.0) > 0.0
+
+
+class TestCellFootprint:
+    @pytest.mark.parametrize("n_sides", [0, 1, 2, 5, 7, 8])
+    def test_unsupported_n_sides_rejected(self, n_sides):
+        with pytest.raises(ValueError, match="n_sides"):
+            cell_footprint(n_sides, CELL)
+
+    def test_default_orientation_vertex_on_plus_x(self):
+        # The lattice draws polygons with a vertex on the +X axis, so
+        # every footprint reaches the circumradius in +x.
+        for n_sides in (3, 4, 6):
+            xmin, ymin, xmax, ymax = cell_footprint(n_sides, CELL)
+            assert xmax == pytest.approx(R, abs=1e-12)
+            assert ymax == pytest.approx(-ymin, abs=1e-12)
+
+    @pytest.mark.parametrize(
+        "n_sides, expected",
+        [
+            # Vertices at 0, 120, 240 degrees.
+            (3, (-R / 2.0, -SQRT3 / 2.0 * R, R, SQRT3 / 2.0 * R)),
+            # Vertices at 0, 90, 180, 270 degrees.
+            (4, (-R, -R, R, R)),
+            # Vertices at 0, 60, ..., 300 degrees.
+            (6, (-R, -SQRT3 / 2.0 * R, R, SQRT3 / 2.0 * R)),
+        ],
+    )
+    def test_matches_analytic_vertex_coordinates(self, n_sides, expected):
+        # The footprint is the min/max of the vertex coordinates.
+        got = cell_footprint(n_sides, CELL)
+        assert tuple(got) == tuple(
+            map(lambda v: pytest.approx(v, abs=1e-12), expected))
+
+    @pytest.mark.parametrize(
+        "n_sides, rotation, expected",
+        [
+            # Rotating a square by 90 degrees maps it onto itself.
+            (4, 90.0, (-R, -R, R, R)),
+            # Rotating a hexagon by 90 degrees flips its wide axis from x
+            # to y.
+            (6, 90.0, (-SQRT3 / 2.0 * R, -R, SQRT3 / 2.0 * R, R)),
+            # A down triangle (rotation 270) has one vertex on -Y.
+            (3, 270.0, (-SQRT3 / 2.0 * R, -R, SQRT3 / 2.0 * R, R / 2.0)),
+        ],
+    )
+    def test_rotation_changes_orientation(self, n_sides, rotation, expected):
+        got = cell_footprint(n_sides, CELL, rotation)
+        assert tuple(got) == tuple(
+            map(lambda v: pytest.approx(v, abs=1e-9), expected))
+
+    @pytest.mark.parametrize("n_sides", [3, 4, 6])
+    def test_full_rotation_period(self, n_sides):
+        # A footprint repeats every 360 / n_sides degrees.
+        base = cell_footprint(n_sides, CELL)
+        step = 360.0 / n_sides
+        for rotation in (step, 2 * step, step * (n_sides - 1)):
+            got = cell_footprint(n_sides, CELL, rotation)
+            assert tuple(got) == tuple(
+                map(lambda v: pytest.approx(v, abs=1e-9), base))
 
 
 class TestCellPositionsValidation:
