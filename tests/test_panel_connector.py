@@ -17,7 +17,6 @@ from cadquery import Vector
 
 from panels import WARectangularPanel
 from panel_connector import WARectangularBaseConnector
-from lattice import cell_footprint
 
 W = 30.0
 H = 20.0
@@ -72,17 +71,20 @@ def cell_slab(n_sides, p, c, i, height):
         Vector(float(x[i]), float(y[i]), 0.0))
 
 
-def wall_slice(n_sides, p, c, i, thickness=0.3):
-    """Return a slice of the i-th cell's wall above the lip floor.
+def wall_slice(n_sides, p, c, i, thickness=0.2):
+    """Return a slice of the i-th cell's wall near the top of the plate.
 
-    The slice is the cell base polygon, from z = lip_height + 0.3 to
-    lip_height + 0.3 + thickness, high enough above the lip that the
-    closest connector material is the socket wall, not the lip.
+    The slice is the cell base polygon from
+    ``z_start = base_height - thickness - 0.1`` to ``z_start + thickness``,
+    strictly below ``base_height`` and far enough above ``lip_height``
+    that the closest connector material is the socket wall, not the lip.
     """
+    z_start = p.base_height - thickness - 0.1
+    assert z_start - c.lip_height > c.tolerance
     x, y, rotation = p.get_connector_positions()
     slab = cadquery.Workplane("XY").workplane(
-        offset=c.lip_height + 0.3).polygon(n_sides, p.cell_diameter
-                                           ).extrude(thickness).vals()[0]
+        offset=z_start).polygon(n_sides, p.cell_diameter
+                                ).extrude(thickness).vals()[0]
     if rotation[i]:
         slab = slab.rotate((0, 0, 0), (0, 0, 1), float(rotation[i]))
     return slab.translate(
@@ -201,12 +203,29 @@ class TestSnugFit:
         c = make_connector(n_sides, spacing=spacing)
         conn = c.get_connector().vals()[0]
         x, y, rotation = p.get_connector_positions()
-        i = 0
-        slab = cell_slab(n_sides, p, c, i, BASE)
-        lowered = slab.translate(Vector(0.0, 0.0, -0.05))
-        assert slab.intersect(conn).Volume() == pytest.approx(0.0,
-                                                             abs=1e-6)
-        assert lowered.intersect(conn).Volume() > 0.0
+        assert x.size > 0
+        for i in range(x.size):
+            slab = cell_slab(n_sides, p, c, i, BASE)
+            lowered = slab.translate(Vector(0.0, 0.0, -0.05))
+            assert slab.intersect(conn).Volume() == pytest.approx(0.0,
+                                                                 abs=1e-6)
+            assert lowered.intersect(conn).Volume() > 0.0
+
+    @pytest.mark.parametrize("spacing", [4.0, 6.0])
+    def test_spacing_moves_the_sockets_not_the_clearance(self, spacing):
+        # Larger lattice spacing moves the whole-cell sockets while
+        # preserving zero overlap on the lip and exact tolerance clearance.
+        p = make_panel(6, spacing=spacing)
+        c = make_connector(6, spacing=spacing)
+        conn = c.get_connector().vals()[0]
+        x, y, rotation = p.get_connector_positions()
+        assert x.size > 0
+        for i in range(x.size):
+            assert cell_slab(6, p, c, i, BASE
+                             ).intersect(conn).Volume() == pytest.approx(
+                0.0, abs=1e-6)
+            assert wall_slice(6, p, c, i).distance(conn) == pytest.approx(
+                TOL, abs=1e-9)
 
     @pytest.mark.parametrize("n_sides", [3, 4, 6])
     @pytest.mark.parametrize("spacing", [0.0, 1.0])
@@ -262,31 +281,37 @@ class TestSnugFit:
 class TestLip:
     @pytest.mark.parametrize("lip_height", [0.3, 0.5, 0.8])
     def test_cell_seats_at_the_lip_height(self, lip_height):
-        # The slab helper seats the cell base exactly on the lip floor:
-        # the slab bottom sits at z = lip_height of the connector.
+        # The cell base sits on the lip floor at z = lip_height with zero
+        # overlap, lowering it hits the lip, and the lip top faces sit at
+        # z = lip_height.
         p = make_panel(4)
         c = make_connector(4, lip_height=lip_height)
+        conn = c.get_connector().vals()[0]
         slab = cell_slab(4, p, c, 0, BASE)
         assert slab.BoundingBox().zmin == pytest.approx(lip_height, abs=1e-9)
         assert slab.BoundingBox().zmax == pytest.approx(lip_height + BASE,
                                                        abs=1e-9)
+        assert slab.intersect(conn).Volume() == pytest.approx(0.0, abs=1e-6)
+        lowered = slab.translate(Vector(0.0, 0.0, -0.05))
+        assert lowered.intersect(conn).Volume() > 0.0
+        tops = [f for f in conn.Faces()
+                if abs(f.BoundingBox().zmin - lip_height) < 1e-6
+                and abs(f.BoundingBox().zmax - lip_height) < 1e-6]
+        assert len(tops) > 0
 
-    @pytest.mark.parametrize("lip_width", [0.25, 0.5, 1.0])
-    def test_wider_lip_removes_more_material(self, lip_width):
-        # A wider lip erodes more of the plate floor per socket.
-        p = make_panel(4, width=18.0, height=18.0, spacing=1.0)
+    def test_wider_lip_keeps_more_material(self):
+        # A wider lip shrinks the central hole and keeps more floor
+        # material per socket.
         volumes = [
             make_connector(4, lip_width=w, width=18.0, height=18.0,
                            spacing=1.0).get_connector().vals()[0]
             .Volume()
             for w in (0.25, 0.5, 1.0)
         ]
-        assert volumes[0] > volumes[1] > volumes[2]
+        assert volumes[0] < volumes[1] < volumes[2]
 
-    @pytest.mark.parametrize("lip_height", [0.3, 0.8])
-    def test_taller_lip_removes_more_material(self, lip_height):
+    def test_taller_lip_keeps_more_material(self):
         # A taller lip keeps more floor material per socket.
-        p = make_panel(4, width=18.0, height=18.0, spacing=1.0)
         volumes = [
             make_connector(4, lip_height=h, width=18.0, height=18.0,
                            spacing=1.0).get_connector().vals()[0]
@@ -318,6 +343,29 @@ class TestLip:
         assert len(tops) == 1
         assert tops[0].Area() == pytest.approx(ring, rel=1e-9)
 
+    @pytest.mark.parametrize("n_sides", [3, 4, 6])
+    def test_central_hole_is_open_through_the_plate(self, n_sides):
+        # The lip must be a hollow ring rather than a solid floor: a
+        # narrow vertical probe at each cell center passes clear through.
+        p = make_panel(n_sides)
+        conn = make_connector(n_sides).get_connector().vals()[0]
+        x, y, rotation = p.get_connector_positions()
+        assert x.size > 0
+        for i in range(x.size):
+            probe = cadquery.Workplane("XY").circle(0.5).extrude(
+                BASE).translate(
+                Vector(float(x[i]), float(y[i]), 0.0)).vals()[0]
+            assert probe.intersect(conn).Volume() == pytest.approx(
+                0.0, abs=1e-6)
+
+    @pytest.mark.parametrize("n_sides", [3, 4, 6])
+    @pytest.mark.parametrize("spacing", [0.0, 1.0])
+    def test_connector_stays_single_solid_without_floating_fragments(
+            self, n_sides, spacing):
+        conn = connector(n_sides, spacing=spacing)
+        assert conn.isValid()
+        assert len(conn.Solids()) == 1
+
 
 class TestTolerance:
     @pytest.mark.parametrize("tolerance", [0.05, 0.2, 0.5])
@@ -334,7 +382,6 @@ class TestTolerance:
             assert gap == pytest.approx(tolerance, abs=1e-9)
 
     def test_larger_tolerance_removes_more_material(self):
-        p = make_panel(4, width=18.0, height=18.0, spacing=1.0)
         volumes = [
             make_connector(4, tolerance=t, lip_width=t + 0.3,
                            width=18.0, height=18.0,
@@ -362,10 +409,10 @@ class TestValidation:
         with pytest.raises(ValueError, match="tolerance"):
             WARectangularBaseConnector(make_panel(6), tolerance=tolerance)
 
-    @pytest.mark.parametrize("lip_height", [0.0, -0.5, 2.0])
+    @pytest.mark.parametrize("lip_height", [0.0, -0.5, 2.0, 2.5])
     def test_invalid_lip_height_rejected(self, lip_height):
-        # Zero or negative gives no lip; 2.0 is not smaller than the
-        # panel's base height of 2.0.
+        # Zero or negative gives no lip; 2.0 and 2.5 are not smaller than
+        # the panel's base height of 2.0.
         with pytest.raises(ValueError, match="lip_height"):
             WARectangularBaseConnector(make_panel(6), lip_height=lip_height)
 
@@ -380,13 +427,18 @@ class TestValidation:
         with pytest.raises(ValueError, match="lip_width"):
             WARectangularBaseConnector(make_panel(6), lip_width=0.2)
 
-    def test_lip_width_degenerate_hole_rejected(self):
-        # A lip wider than tolerance + inradius would erase the entire
-        # central hole (and more).
+    @pytest.mark.parametrize("extra", [0.0, 0.5])
+    def test_lip_width_degenerate_hole_rejected(self, extra):
+        # A lip of tolerance + inradius (or wider) leaves no central hole.
         inradius = CELL / 2.0 * math.cos(math.pi / 6)
         with pytest.raises(ValueError, match="lip_width"):
             WARectangularBaseConnector(make_panel(6),
-                                       lip_width=TOL + inradius + 0.5)
+                                       lip_width=TOL + inradius + extra)
+
+    @pytest.mark.parametrize("n_sides", [0, 1, 2, 5, 8])
+    def test_unsupported_n_sides_rejected(self, n_sides):
+        with pytest.raises(ValueError, match="n_sides"):
+            WARectangularBaseConnector(make_panel(n_sides))
 
 
 class TestAttributes:
