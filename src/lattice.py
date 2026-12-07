@@ -1,178 +1,394 @@
-"""Numpy-backed cell placement math for the wall art panels.
+"""NumPy-backed 2D regular Euclidean lattice generators for wall-art panels.
 
-Computes the 2D positions of the cell centers for the square, hexagonal,
-and triangular cell patterns of a panel. Positions are returned as numpy arrays
-so the lattice can be widened (the ``spacing`` gap) with a single
-vectorized transform instead of a per-cell Python loop.
+Computes cell center coordinates and rotation angles for regular triangular
+(``num_sides=3``), square checkerboard (``num_sides=4``), and hexagonal
+(``num_sides=6``) tessellations covering arbitrary 2D axis-aligned bounding
+boxes, with optional symmetric lattice widening for uniform inter-cell spacing.
 """
 
 import math
 
 import numpy as np
 
-_SQRT3 = math.sqrt(3)
+from polygon_math import (
+    compute_bounding_box_2d,
+    compute_regular_polygon_vertices,
+)
 
-_SUPPORTED_SIDES = (3, 4, 6)
-
-
-def touch_distance(n_sides: int, r: float) -> float:
-    """Centre-to-centre distance between two touching neighbours.
-
-    In the nominal lattice every pair of neighbours shares an edge, so this
-    is 2 * apothem, the inradius of the regular n-sided cell.
-    """
-    return 2.0 * r * math.cos(math.pi / n_sides)
+SUPPORTED_LATTICE_SIDES: tuple[int, int, int] = (3, 4, 6)
+_SQRT3: float = math.sqrt(3.0)
 
 
-def cell_footprint(
-        n_sides: int, cell_diameter: float,
-        rotation: float = 0.0,
-) -> tuple[float, float, float, float]:
-    """Return the axis-aligned footprint of a placed cell base polygon.
-
-    The polygon is regular with circumscribed radius ``cell_diameter / 2``,
-    drawn in its default orientation (a vertex on the +X axis, the same
-    orientation the cell and the lattice use) and rotated about the z axis
-    by ``rotation`` degrees around its centre.
+def _validate_lattice_num_sides(num_sides: int) -> None:
+    """Validate that ``num_sides`` supports a regular Euclidean tessellation.
 
     Args:
-        n_sides: Number of sides of the cell polygon (3, 4, or 6).
-        cell_diameter: Circumscribed-circle diameter of the polygon.
-        rotation: Rotation about the z axis in degrees.
-
-    Returns:
-        The polygon's ``(xmin, ymin, xmax, ymax)`` relative to its centre.
+        num_sides: Number of sides of the regular cell polygon.
 
     Raises:
-        ValueError: If n_sides is not one of (3, 4, 6).
+        ValueError: If ``num_sides`` is not an integer in ``(3, 4, 6)``.
     """
-    if n_sides not in _SUPPORTED_SIDES:
+    if (
+        isinstance(num_sides, bool)
+        or not isinstance(num_sides, int)
+        or num_sides not in SUPPORTED_LATTICE_SIDES
+    ):
         raise ValueError(
-            f"n_sides must be one of {_SUPPORTED_SIDES}, got {n_sides}")
-    r = cell_diameter / 2.0
-    angles = (math.radians(rotation)
-              + np.arange(n_sides) * 2.0 * math.pi / n_sides)
-    return (
-        float(r * np.cos(angles).min()),
-        float(r * np.sin(angles).min()),
-        float(r * np.cos(angles).max()),
-        float(r * np.sin(angles).max()),
-    )
+            f"num_sides must be one of {SUPPORTED_LATTICE_SIDES}, "
+            f"got {num_sides!r}."
+        )
 
 
-def _lattice_scale(n_sides: int, cell_diameter: float, spacing: float) -> float:
-    """Scale factor that widens the lattice by the spacing gap.
+def _validate_positive_finite(value: float, name: str) -> float:
+    """Validate that a numeric parameter is positive and finite."""
+    if isinstance(value, bool) or not math.isfinite(value) or value <= 0.0:
+        raise ValueError(f"{name} must be positive and finite, got {value!r}.")
+    return float(value)
 
-    Neighbouring cells in the nominal lattice touch, so multiplying every
-    lattice position (about the panel centre) by
-    ``1 + spacing / touch`` opens a uniform gap of ``spacing`` between
-    them while the cells keep their nominal size. Returns 1.0 when
-    spacing is zero.
+
+def _validate_non_negative_finite(value: float, name: str) -> float:
+    """Validate that a numeric parameter is non-negative and finite."""
+    if isinstance(value, bool) or not math.isfinite(value) or value < 0.0:
+        raise ValueError(
+            f"{name} must be non-negative and finite, got {value!r}."
+        )
+    return float(value)
+
+
+def _validate_point_2d(
+    point: tuple[float, float],
+    name: str,
+) -> tuple[float, float]:
+    """Validate that a 2D point contains two finite real coordinates."""
+    if len(point) != 2:
+        raise ValueError(f"{name} must have length 2, got {len(point)}.")
+    coord_x, coord_y = point[0], point[1]
+    if isinstance(coord_x, bool) or isinstance(coord_y, bool):
+        raise ValueError(f"{name} must contain real numbers, got {point!r}.")
+    float_x = float(coord_x)
+    float_y = float(coord_y)
+    if not (math.isfinite(float_x) and math.isfinite(float_y)):
+        raise ValueError(
+            f"{name} must contain finite coordinates, got {point!r}."
+        )
+    return (float_x, float_y)
+
+
+def _validate_bounding_box(
+    bounding_box: tuple[float, float, float, float],
+) -> tuple[float, float, float, float]:
+    """Validate that ``bounding_box`` is a non-empty finite 2D box."""
+    if len(bounding_box) != 4:
+        raise ValueError(
+            f"bounding_box must have length 4, got {len(bounding_box)}."
+        )
+    for coord in bounding_box:
+        if isinstance(coord, bool) or not math.isfinite(float(coord)):
+            raise ValueError(
+                "bounding_box coordinates must be finite real numbers, "
+                f"got {bounding_box!r}."
+            )
+    x_min, y_min, x_max, y_max = (float(coord) for coord in bounding_box)
+    if x_max <= x_min:
+        raise ValueError(
+            f"bounding_box x_max ({x_max}) must exceed x_min ({x_min})."
+        )
+    if y_max <= y_min:
+        raise ValueError(
+            f"bounding_box y_max ({y_max}) must exceed y_min ({y_min})."
+        )
+    return (x_min, y_min, x_max, y_max)
+
+
+def compute_neighbor_touch_distance(
+    num_sides: int,
+    circumradius: float,
+) -> float:
+    """Return center-to-center distance between two edge-sharing cells.
+
+    In a nominal edge-to-edge regular tessellation, adjacent cell centers are
+    separated by twice the polygon apothem: ``2 * circumradius * cos(pi / n)``.
+
+    Args:
+        num_sides: Number of polygon sides in ``(3, 4, 6)``.
+        circumradius: Circumscribed circle radius of each cell.
+
+    Returns:
+        Center-to-center distance as a positive float.
+
+    Raises:
+        ValueError: If ``num_sides`` is unsupported or ``circumradius <= 0``.
     """
-    if spacing <= 0:
-        return 1.0
-    return 1.0 + spacing / touch_distance(n_sides, cell_diameter / 2.0)
+    _validate_lattice_num_sides(num_sides)
+    valid_radius = _validate_positive_finite(circumradius, "circumradius")
+    return 2.0 * valid_radius * math.cos(math.pi / num_sides)
 
 
-def _square_positions(width: float, height: float, r: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Diamond-square pattern: (i * r, j * r) for i + j even."""
-    n_x = int(math.ceil(width / r))
-    n_y = int(math.ceil(height / r))
-    i = np.arange(n_x + 1)
-    j = np.arange(n_y + 1)
-    mask = (i[:, None] + j[None, :]) % 2 == 0
-    x = np.broadcast_to((i * r)[:, None], mask.shape)[mask]
-    y = np.broadcast_to((j * r)[None, :], mask.shape)[mask]
-    rot = np.zeros(x.size)
-    return x, y, rot
+def compute_regular_cell_footprint(
+    num_sides: int,
+    cell_diameter: float,
+    rotation_degrees: float = 0.0,
+) -> tuple[float, float, float, float]:
+    """Return the axis-aligned 2D bounding box of a single regular cell.
+
+    Args:
+        num_sides: Number of polygon sides in ``(3, 4, 6)``.
+        cell_diameter: Circumscribed circle diameter of the cell.
+        rotation_degrees: Counter-clockwise rotation angle in degrees.
+
+    Returns:
+        Bounding box ``(x_min, y_min, x_max, y_max)`` centered at ``(0, 0)``.
+
+    Raises:
+        ValueError: If ``num_sides`` is unsupported, ``cell_diameter <= 0``,
+            or ``rotation_degrees`` is not finite.
+    """
+    _validate_lattice_num_sides(num_sides)
+    valid_diameter = _validate_positive_finite(cell_diameter, "cell_diameter")
+    if isinstance(rotation_degrees, bool) or not math.isfinite(
+        rotation_degrees
+    ):
+        raise ValueError(
+            "rotation_degrees must be finite, "
+            f"got {rotation_degrees!r}."
+        )
+    vertices = compute_regular_polygon_vertices(
+        num_sides,
+        valid_diameter,
+        rotation_degrees=float(rotation_degrees),
+    )
+    return compute_bounding_box_2d(vertices)
 
 
-def _hex_positions(width: float, height: float, r: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Hexagons: x step 1.5 * r, y step sqrt(3) * r, odd columns shifted."""
-    x_step = 1.5 * r
-    y_step = _SQRT3 * r
-    n_c = int(math.ceil(width / x_step))
-    n_r = int(math.ceil(height / y_step))
-    c = np.arange(n_c + 1)
-    j = np.arange(-1, n_r + 1)
-    x = np.repeat(c * x_step, j.size)
-    y = np.tile(j * y_step, n_c + 1) + np.repeat(
-        np.where(c % 2 == 1, 0.5, 0.0) * y_step, j.size)
-    rot = np.zeros(x.size)
-    return x, y, rot
-
-
-def _triangle_positions(width: float, height: float, r: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Triangle bands of height 1.5 * r; up-triangles at 90, down at 270."""
-    side = _SQRT3 * r
-    band = 1.5 * r
-    n_bands = int(math.ceil(height / band))
-    n_k = int(math.ceil(width / side))
-    row = np.arange(n_bands + 1)
-    k = np.arange(-1, n_k + 2)
-    # Interleave up/down per (row, k) to mirror the row-major cell order.
-    x = np.empty((n_bands + 1, k.size, 2))
-    x[:, :, 0] = (k[None, :] + 0.5) * side
-    x[:, :, 1] = k[None, :] * side
-    y = np.empty((n_bands + 1, k.size, 2))
-    y[:, :, 0] = row[:, None] * band + band / 3
-    y[:, :, 1] = row[:, None] * band + 2.0 * band / 3
-    rot = np.empty((n_bands + 1, k.size, 2))
-    rot[:, :, 0] = 90.0
-    rot[:, :, 1] = 270.0
-    return x.ravel(), y.ravel(), rot.ravel()
-
-
-def cell_positions(
-    n_sides: int,
-    width: float,
-    height: float,
+def _compute_lattice_widening_scale(
+    num_sides: int,
     cell_diameter: float,
     spacing: float,
+) -> float:
+    """Return radial lattice scale factor that opens a uniform ``spacing`` gap.
+
+    Because adjacent nominal cells touch at ``touch_distance``, scaling all
+    cell centers outward from ``expansion_center`` by
+    ``1.0 + spacing / touch_distance`` creates a uniform edge-to-edge gap of
+    ``spacing`` while preserving each cell's dimensions.
+    """
+    if spacing <= 0.0:
+        return 1.0
+    touch_distance = compute_neighbor_touch_distance(
+        num_sides, cell_diameter / 2.0
+    )
+    return 1.0 + spacing / touch_distance
+
+
+def _scale_positions_from_center(
+    x_coordinates: np.ndarray,
+    y_coordinates: np.ndarray,
+    expansion_center: tuple[float, float],
+    widening_scale: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Scale 2D coordinates radially outward from ``expansion_center``."""
+    center_x, center_y = expansion_center
+    scaled_x = center_x + (x_coordinates - center_x) * widening_scale
+    scaled_y = center_y + (y_coordinates - center_y) * widening_scale
+    return scaled_x, scaled_y
+
+
+def _compute_square_checkerboard_positions(
+    relative_bounds: tuple[float, float, float, float],
+    circumradius: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return cell centers (x, y, rotation degrees) covering the rectangle.
+    """Generate diamond-square checkerboard centers over ``relative_bounds``.
 
-    Cell lattices (all polygons are drawn with their default orientation,
-    i.e. a vertex on the +X axis):
-    - n_sides == 4: diamond squares on the checkerboard lattice
-      (i * R, j * R) for i + j even.
-    - n_sides == 6: hexagons with x step 1.5 * R, y step sqrt(3) * R,
-      odd columns shifted sqrt(3) * R / 2 in y.
-    - n_sides == 3: triangle bands of height 1.5 * R; up-triangles
-      (rotated 90 degrees) at ((k + 0.5) * s, r * h + h / 3) and
-      down-triangles (rotated 270 degrees) at (k * s, r * h + 2h / 3),
-      where s = sqrt(3) * R and h = 1.5 * R.
+    Places cells at ``(col_idx * circumradius, row_idx * circumradius)`` where
+    ``(col_idx + row_idx) % 2 == 0``, with zero rotation so vertices align with
+    the coordinate axes.
+    """
+    rel_x_min, rel_y_min, rel_x_max, rel_y_max = relative_bounds
+    min_col = math.floor(rel_x_min / circumradius) - 1
+    max_col = math.ceil(rel_x_max / circumradius) + 1
+    min_row = math.floor(rel_y_min / circumradius) - 1
+    max_row = math.ceil(rel_y_max / circumradius) + 1
 
-    The nominal lattice is widened by ``spacing`` about the panel centre so
-    the gap is uniform and the pattern still reaches every edge.
+    col_indices = np.arange(min_col, max_col + 1, dtype=np.int64)
+    row_indices = np.arange(min_row, max_row + 1, dtype=np.int64)
+    checkerboard_mask = (
+        col_indices[:, np.newaxis] + row_indices[np.newaxis, :]
+    ) % 2 == 0
+
+    x_coordinates = np.broadcast_to(
+        (col_indices * circumradius)[:, np.newaxis],
+        checkerboard_mask.shape,
+    )[checkerboard_mask].astype(np.float64)
+    y_coordinates = np.broadcast_to(
+        (row_indices * circumradius)[np.newaxis, :],
+        checkerboard_mask.shape,
+    )[checkerboard_mask].astype(np.float64)
+    rotation_angles_deg = np.zeros(x_coordinates.size, dtype=np.float64)
+    return x_coordinates, y_coordinates, rotation_angles_deg
+
+
+def _compute_hexagonal_grid_positions(
+    relative_bounds: tuple[float, float, float, float],
+    circumradius: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Generate flat-top hexagonal centers over ``relative_bounds``.
+
+    Columns step by ``1.5 * circumradius`` and rows step by
+    ``sqrt(3) * circumradius``, with odd columns shifted upward by
+    ``0.5 * row_step``.
+    """
+    rel_x_min, rel_y_min, rel_x_max, rel_y_max = relative_bounds
+    column_step = 1.5 * circumradius
+    row_step = _SQRT3 * circumradius
+    min_col = math.floor(rel_x_min / column_step) - 1
+    max_col = math.ceil(rel_x_max / column_step) + 1
+    min_row = math.floor(rel_y_min / row_step) - 1
+    max_row = math.ceil(rel_y_max / row_step) + 1
+
+    col_indices = np.arange(min_col, max_col + 1, dtype=np.int64)
+    row_indices = np.arange(min_row, max_row + 1, dtype=np.int64)
+    num_rows = row_indices.size
+
+    x_coordinates = np.repeat(col_indices * column_step, num_rows).astype(
+        np.float64
+    )
+    column_y_offsets = np.where(col_indices % 2 == 1, 0.5, 0.0) * row_step
+    y_coordinates = (
+        np.tile(row_indices * row_step, col_indices.size)
+        + np.repeat(column_y_offsets, num_rows)
+    ).astype(np.float64)
+    rotation_angles_deg = np.zeros(x_coordinates.size, dtype=np.float64)
+    return x_coordinates, y_coordinates, rotation_angles_deg
+
+
+def _compute_triangular_grid_positions(
+    relative_bounds: tuple[float, float, float, float],
+    circumradius: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Generate edge-to-edge triangle centers over ``relative_bounds``.
+
+    Alternates up-pointing (90 deg) and down-pointing (270 deg) triangles in
+    horizontal bands of height ``1.5 * circumradius``. Odd bands shift
+    horizontally by ``0.5 * triangle_side_length`` so every triangle shares all
+    three edges with neighbors and six triangles meet at ``(0.0, 0.0)``.
+    """
+    rel_x_min, rel_y_min, rel_x_max, rel_y_max = relative_bounds
+    triangle_side_length = _SQRT3 * circumradius
+    band_height = 1.5 * circumradius
+    min_band = math.floor(rel_y_min / band_height) - 1
+    max_band = math.ceil(rel_y_max / band_height) + 1
+    min_col = math.floor(rel_x_min / triangle_side_length) - 2
+    max_col = math.ceil(rel_x_max / triangle_side_length) + 2
+
+    band_indices = np.arange(min_band, max_band + 1, dtype=np.int64)
+    col_indices = np.arange(min_col, max_col + 1, dtype=np.int64)
+    row_x_shifts = (band_indices % 2) * (0.5 * triangle_side_length)
+
+    num_bands = band_indices.size
+    num_cols = col_indices.size
+    x_grid = np.empty((num_bands, num_cols, 2), dtype=np.float64)
+    x_grid[:, :, 0] = (
+        (col_indices[np.newaxis, :] + 0.5) * triangle_side_length
+        + row_x_shifts[:, np.newaxis]
+    )
+    x_grid[:, :, 1] = (
+        col_indices[np.newaxis, :] * triangle_side_length
+        + row_x_shifts[:, np.newaxis]
+    )
+
+    y_grid = np.empty((num_bands, num_cols, 2), dtype=np.float64)
+    y_grid[:, :, 0] = (
+        band_indices[:, np.newaxis] * band_height + band_height / 3.0
+    )
+    y_grid[:, :, 1] = (
+        band_indices[:, np.newaxis] * band_height + 2.0 * band_height / 3.0
+    )
+
+    rotation_grid = np.empty((num_bands, num_cols, 2), dtype=np.float64)
+    rotation_grid[:, :, 0] = 90.0
+    rotation_grid[:, :, 1] = 270.0
+    return x_grid.ravel(), y_grid.ravel(), rotation_grid.ravel()
+
+
+def compute_regular_lattice_positions(
+    num_sides: int,
+    bounding_box: tuple[float, float, float, float],
+    cell_diameter: float,
+    spacing: float = 0.0,
+    anchor_point: tuple[float, float] = (0.0, 0.0),
+    expansion_center: tuple[float, float] | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute regular tessellation cell centers covering ``bounding_box``.
+
+    Generates nominal edge-to-edge cell centers anchored at ``anchor_point``
+    across ``bounding_box = (x_min, y_min, x_max, y_max)``, then optionally
+    widens the lattice radially from ``expansion_center`` to introduce a
+    uniform ``spacing`` gap between adjacent cells.
 
     Args:
-        n_sides: Number of sides of the cell polygon (3, 4, or 6).
-        width: Panel width along the X axis.
-        height: Panel height along the Y axis.
-        cell_diameter: Circumscribed-circle diameter of each cell.
-        spacing: Uniform gap between neighbouring cells.
+        num_sides: Number of polygon sides in ``(3, 4, 6)``.
+        bounding_box: Target 2D bounds ``(x_min, y_min, x_max, y_max)``.
+        cell_diameter: Circumscribed circle diameter of each cell.
+        spacing: Non-negative uniform gap between adjacent cells.
+        anchor_point: Origin ``(x, y)`` of the nominal tessellation lattice.
+        expansion_center: Center ``(x, y)`` for radial ``spacing`` widening;
+            defaults to the bounding-box center.
 
     Returns:
-        One (x, y, rotation) triple per cell, as three numpy arrays, with
-        enough margin to cover the panel.
+        Tuple ``(x_coordinates, y_coordinates, rotation_angles_deg)`` as
+        1D ``float64`` NumPy arrays.
 
     Raises:
-        ValueError: If n_sides is not one of (3, 4, 6).
+        ValueError: If any argument fails geometric or range validation.
     """
-    if n_sides not in _SUPPORTED_SIDES:
-        raise ValueError(
-            f"n_sides must be one of {_SUPPORTED_SIDES}, got {n_sides}")
-    r = cell_diameter / 2.0
-    if n_sides == 4:
-        x, y, rot = _square_positions(width, height, r)
-    elif n_sides == 6:
-        x, y, rot = _hex_positions(width, height, r)
+    _validate_lattice_num_sides(num_sides)
+    valid_box = _validate_bounding_box(bounding_box)
+    valid_diameter = _validate_positive_finite(cell_diameter, "cell_diameter")
+    valid_spacing = _validate_non_negative_finite(spacing, "spacing")
+    valid_anchor = _validate_point_2d(anchor_point, "anchor_point")
+    valid_expansion_center = (
+        _validate_point_2d(expansion_center, "expansion_center")
+        if expansion_center is not None
+        else (
+            (valid_box[0] + valid_box[2]) / 2.0,
+            (valid_box[1] + valid_box[3]) / 2.0,
+        )
+    )
+
+    x_min, y_min, x_max, y_max = valid_box
+    anchor_x, anchor_y = valid_anchor
+    relative_bounds = (
+        x_min - anchor_x,
+        y_min - anchor_y,
+        x_max - anchor_x,
+        y_max - anchor_y,
+    )
+    circumradius = valid_diameter / 2.0
+    if num_sides == 4:
+        x_rel, y_rel, rotation_angles_deg = (
+            _compute_square_checkerboard_positions(
+                relative_bounds, circumradius
+            )
+        )
+    elif num_sides == 6:
+        x_rel, y_rel, rotation_angles_deg = _compute_hexagonal_grid_positions(
+            relative_bounds, circumradius
+        )
     else:
-        x, y, rot = _triangle_positions(width, height, r)
-    scale = _lattice_scale(n_sides, cell_diameter, spacing)
-    if scale != 1.0:
-        cx, cy = width / 2.0, height / 2.0
-        x = cx + (x - cx) * scale
-        y = cy + (y - cy) * scale
-    return x, y, rot
+        x_rel, y_rel, rotation_angles_deg = _compute_triangular_grid_positions(
+            relative_bounds, circumradius
+        )
+
+    x_coordinates = x_rel + anchor_x
+    y_coordinates = y_rel + anchor_y
+    widening_scale = _compute_lattice_widening_scale(
+        num_sides, valid_diameter, valid_spacing
+    )
+    if widening_scale != 1.0:
+        x_coordinates, y_coordinates = _scale_positions_from_center(
+            x_coordinates,
+            y_coordinates,
+            valid_expansion_center,
+            widening_scale,
+        )
+    return x_coordinates, y_coordinates, rotation_angles_deg
